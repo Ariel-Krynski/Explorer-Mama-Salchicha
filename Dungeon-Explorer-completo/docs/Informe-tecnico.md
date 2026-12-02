@@ -8,7 +8,7 @@ El jugador recorre seis habitaciones, abre tres cofres, supera dos criaturas y l
 - **ABB:** indexa los estados de Markov por su contexto `String`. Los estados repetidos se agrupan; no se insertan claves duplicadas. Las listas de sucesores conservan cada aparición y, por lo tanto, su frecuencia.
 - **Trie:** contiene el vocabulario de comandos y términos del mundo. `tokenizar` avanza con la coincidencia más larga; `comandoValido` usa ese resultado para validar `abrir`.
 - **Grafo dirigido ponderado:** representa las conexiones entre salas. Una puerta solo permite pasar si existe la arista correspondiente. BFS muestra cuántas salas son alcanzables; DFS está disponible para inspección; Dijkstra calcula una ruta mínima al santuario. La detección de ciclos participa en la condición de apertura final.
-- **Markov:** modelo de caracteres con `k` configurable entre 1 y 4. Se entrena desde `datos/corpus.txt`; las descripciones generadas aparecen en pantalla. Con k pequeño hay más variación y menos coherencia local; con k grande se conservan fragmentos más largos del corpus, pero se reducen las alternativas y aumenta la posibilidad de retroceso de contexto.
+- **Markov:** modelo de caracteres con `k` configurable entre 1 y 4. Se entrena desde `datos/corpus.txt`; las descripciones generadas aparecen en pantalla. Durante el entrenamiento se almacenan contextos de longitud 1 hasta K, lo que permite reducir el contexto cuando no existen sucesores para el estado actual. Con k pequeño hay más variación y menos coherencia local; con k grande se conservan fragmentos más largos del corpus, pero se reducen las alternativas disponibles.
 - **Lista, Pila y Cola:** la lista propia sostiene adyacencias y resultados; la pila permite volver a la sala anterior y también se usa en Dijkstra y ABB; la cola sostiene BFS y recorrido por niveles.
 
 ## 2. Persistencia y formatos
@@ -44,13 +44,40 @@ Sea `n` la cantidad de elementos de una lista, `V` los vértices, `E` las arista
 | Grafo: BFS / DFS | O(V+E) | Lista de adyacencia y visitados |
 | Grafo: Dijkstra | O((V+E)·V) con lista de prioridad enlazada ordenada | Inserción ordenada O(V), extracción O(1) |
 | Grafo: detectar ciclo | O(V+E) | DFS con marcas de visitado y pila de recursión |
-| Markov: entrenamiento | O(N·(h+f)) | `h` altura ABB y `f` costo de agregar sucesor a lista |
+| Markov: entrenamiento | O(N·K·(h+f)) | Se almacenan contextos de longitud 1 hasta K; `h` es la altura del ABB y `f` el costo de agregar un sucesor |
 | Markov: buscar estado | O(h) | Búsqueda en ABB |
-| Markov: generar m caracteres | O(m·(h+f)) | Consulta de estado y elección de sucesor |
+| Markov: generar m caracteres | O(m·K·h + m·f) | Puede realizar hasta K búsquedas por carácter generado cuando necesita reducir el contexto |
 
 ## 4. Markov: comparación de k
 
-En la partida se puede presionar 1, 2, 3 o 4 para reentrenar el modelo con el mismo corpus y generar otra descripción. `k=1` condiciona cada carácter solo por el anterior y permite más variación; `k=2` usa pares de caracteres; `k=3` y `k=4` retienen contextos más largos y suelen reproducir secuencias más parecidas al corpus. El modelo evita salida vacía: ante un estado sin sucesores reduce el contexto y, si hace falta, reinicia desde una posición válida del corpus.
+El modelo de Markov permite configurar el orden `k` entre 1 y 4. Este valor determina la cantidad de caracteres anteriores que se utilizan como contexto para predecir el siguiente carácter.
+
+Se utiliza el mismo corpus para realizar las pruebas, modificando únicamente el valor de K. De esta manera se pueden comparar los resultados sin cambiar el texto de entrenamiento.
+
+### Comparación de resultados
+
+- **k = 1:** considera un carácter anterior. Presenta mayor variedad de combinaciones, pero menor coherencia local. Las palabras generadas pueden alejarse más del texto original.
+- **k = 2:** considera dos caracteres anteriores. Mantiene un equilibrio entre variedad y semejanza con el corpus.
+- **k = 3:** considera tres caracteres anteriores. Conserva fragmentos más reconocibles del texto original y reduce las alternativas disponibles.
+- **k = 4:** considera cuatro caracteres anteriores. Genera secuencias más condicionadas por el corpus, con menor variedad y mayor posibilidad de encontrar contextos sin sucesores.
+
+Las salidas pueden variar entre ejecuciones porque la selección de sucesores se realiza aleatoriamente.
+
+### Observaciones de las pruebas
+
+Al comparar las distintas configuraciones se observa que, al aumentar K, el modelo utiliza más información del contexto anterior para seleccionar el siguiente carácter. Esto permite conservar secuencias más parecidas al corpus original, aunque disminuye la cantidad de alternativas disponibles.
+
+Por el contrario, los valores pequeños de K permiten combinar una mayor variedad de caracteres, pero pueden producir secuencias menos coherentes.
+
+### Recuperación de contexto
+
+Cuando un estado no posee sucesores, el modelo reduce progresivamente el contexto eliminando el primer carácter y vuelve a buscar en el ABB.
+
+Para permitir esta operación, durante el entrenamiento se almacenan contextos de longitud 1 hasta K.
+
+Si no existen sucesores ni siquiera con un contexto de un carácter, el modelo reinicia la generación desde una posición válida del corpus.
+
+Cuando ocurre un retroceso o reinicio, se agrega un aviso al texto generado para informar lo sucedido.
 
 ## 5. Decisiones de implementación
 
@@ -59,6 +86,8 @@ En la partida se puede presionar 1, 2, 3 o 4 para reentrenar el modelo con el mi
 - En el grafo, los pares origen-destino son únicos; reconectar una arista actualiza su peso.
 - En el ranking solo se conserva el máximo. Los archivos de respaldo se actualizan antes de sobrescribir.
 - El tokenizador devuelve el token más largo reconocido desde cada posición. Si no hay coincidencia, conserva el carácter como token para no perder información.
+- En Markov se permite retroceder a contextos más cortos cuando no existen sucesores. Esto evita que la generación dependa exclusivamente de encontrar una transición para el contexto completo de longitud K.
+- Los avisos de recuperación se incorporan al texto generado para que el usuario pueda identificar cuándo fue necesario modificar el contexto o reiniciar la generación.
 
 ## 6. Alcance del extra BPE
 
@@ -67,3 +96,11 @@ El enunciado plantea BPE como trabajo extra. No se implementó para priorizar to
 ## 7. Pruebas
 
 `pruebas.PruebaEstructuras` cubre árbol vacío y de un nodo, recorridos, ABB y eliminación, grafo sin aristas, camino inexistente, BFS/DFS, Dijkstra, trie exacto/prefijo/sin coincidencias/coincidencia más larga, Markov y estado sin sucesores. Además ejecuta el verificador original del kit para Lista, Pila y Cola.
+
+En las pruebas de Markov se verifica que:
+
+- El modelo pueda entrenarse con distintos valores de K.
+- El orden configurado se conserve correctamente.
+- Se puedan generar secuencias de caracteres.
+- El modelo pueda recuperarse cuando encuentra estados sin sucesores.
+- La generación no devuelva una cadena vacía ante esas situaciones.
